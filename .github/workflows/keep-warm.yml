@@ -1,0 +1,56 @@
+# Keeps the demo engine Space awake. See demo/README.md, "Keeping it warm".
+#
+# A free Space sleeps after 48 h without traffic, and waking it costs a fresh container and
+# the full ~27 GB slice download. One request resets that idle timer — but only a request
+# Hugging Face counts. Pings from cron-job.org (which forces its own "compatible; cron-job.org"
+# User-Agent) were served while the Space was up, yet neither reset the timer nor woke a sleeping
+# Space: those got an instant 503. A plain curl request does both, so the ping lives here.
+#
+# Scheduled workflows only run from the default branch.
+name: keep-warm
+
+on:
+  schedule:
+    - cron: "17 */6 * * *" # every 6 h, off the top of the hour, when GitHub's queue is busiest
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-warm
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Ping /api/health until the engine reports ok
+        env:
+          URL: https://pessimistic-zer0-zinthos.hf.space/api/health
+        run: |
+          # /api/health answers 200 even while warming, with the boot stage in `status`
+          # (demo/app.py), so success is status == "ok", not just HTTP 200. A sleeping Space
+          # needs ~15 s to answer at all and a few minutes to download and load the slice;
+          # keep asking until it is ready, so a failed run means visitors would see a broken
+          # demo, not merely a cold one.
+          for i in $(seq 1 30); do
+            out=$(curl -sS --max-time 60 -w '\n%{http_code}' "$URL") || out=$'\n000'
+            code=${out##*$'\n'}
+            body=${out%$'\n'*}
+            echo "$(date -u +%T) attempt $i: HTTP $code ${body:0:200}"
+            if [ "$code" = 200 ]; then
+              status=$(jq -r '.status // empty' <<<"$body" 2>/dev/null || true)
+              if [ "$status" = ok ]; then
+                echo "engine ready"
+                exit 0
+              fi
+              if [ "$status" = failed ]; then
+                echo "::error::engine boot failed: ${body:0:300}"
+                exit 1
+              fi
+            fi
+            sleep 20
+          done
+          echo "::error::engine not ready after 30 attempts (last: HTTP $code)"
+          exit 1

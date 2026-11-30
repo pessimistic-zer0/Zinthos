@@ -334,12 +334,28 @@ with it the slice already on its local disk.
 reads off a loaded index — no SQLite query, no vector search, and it never touches the GPU, so
 it costs nothing against the ZeroGPU allowance.
 
-**This repo does not schedule that ping.** It is a cron job at
-[cron-job.org](https://cron-job.org) hitting `https://<owner>-<name>.hf.space/api/health` every
-6 hours, with failure notifications on — a keep-warm that has quietly stopped is
-indistinguishable from one that is working, right up until a visitor pays for it. GitHub
-Actions was the other candidate and was the worse one: it disables scheduled workflows on a
-public repo after 60 days of inactivity, and its cron is best-effort.
+The ping is [`.github/workflows/keep-warm.yml`](../.github/workflows/keep-warm.yml): `curl`
+against `https://<owner>-<name>.hf.space/api/health` every 6 hours. It keeps asking until
+`status` is `"ok"`, so a sleeping Space is woken *and* waited for, and the run fails — and
+GitHub emails you — if the engine cannot get there (boot `failed`, or not ready in ~10
+minutes). A keep-warm that has quietly stopped is indistinguishable from one that is working,
+right up until a visitor pays for it. Run it by hand from the Actions tab after a push or a
+restart to pay the cold start yourself.
+
+**Not every request counts as traffic.** This ping used to be a cron job at
+[cron-job.org](https://cron-job.org), and the Space slept anyway: its pings got 200 while the
+Space was up, but the Space still went to sleep 48 hours after the last *other* request, and
+from then on each ping got an instant `503 Service Unavailable` instead of waking it. The same
+URL fetched with plain `curl` resets the timer and wakes a sleeping Space. The difference is
+the request: cron-job.org sends `User-Agent: Mozilla/4.0 (compatible; cron-job.org; …)` and
+silently replaces any User-Agent header you configure, so it cannot be fixed there. Whatever
+pings this Space, check that it actually keeps it up for longer than 48 hours — a 200 from a
+Space that is already running proves nothing.
+
+GitHub Actions' caveats are real but fit inside the 48-hour window: its cron is best-effort
+(runs can start late, which a 6-hour cadence absorbs), scheduled workflows only run from the
+default branch, and GitHub disables them on a repo with no activity for 60 days (it emails
+first; re-enable from the Actions tab).
 
 What a ping cannot prevent is a restart you did not ask for — a push, a platform reschedule,
 an OOM. Those still cost the full pull, which is what the warm-up readout is for.
